@@ -31,7 +31,44 @@ try{
   db=new DatabaseSync(path.join(root,'state_6.sqlite'));db.exec('CREATE TABLE unrelated(id TEXT)');db.close();
   assert.equal(readEvidence(req,root).localDb,'unavailable');assert.deepEqual(readEvidence(req,root).local,[]);
 }finally{fs.rmSync(root,{recursive:true,force:true});}
-function fixture(scenario){let registered=scenario==='existing'||scenario==='bootout-fails',calls=[];const run=(cmd,args)=>{const op=args[0];calls.push(op);if(op==='enable')return {status:0};if(op==='print')return {status:registered?0:1};if(op==='bootout'){if(scenario==='bootout-fails')return {status:5};registered=false;return {status:0};}if(op==='bootstrap'){if(scenario==='race'){registered=true;return {status:5};}if(scenario==='hard-fail')return {status:5,stderr:'bootstrap error'};registered=true;return {status:0};}if(op==='kickstart')return {status:registered?0:1};throw Error(op);};return {run,calls};}
-for(const scenario of ['fresh','existing','bootout-fails','race']){const f=fixture(scenario);registerAgent(f.run,'gui/501','test','/tmp/test.plist');assert.equal(f.calls[0],'enable');if(['bootout-fails','race'].includes(scenario))assert.ok(f.calls.includes('kickstart'));}
-const f=fixture('hard-fail');assert.throws(()=>registerAgent(f.run,'gui/501','test','/tmp/test.plist'),/bootstrap error/);
-console.log('PASS: exact catalog origin, local positive usage, unknown schema fail closed, launchctl registration/recovery');
+function fixture(scenario){
+  let pid=['existing','delayed-stop','vanish','stuck'].includes(scenario)?100:0;
+  let registered=pid>0, removing=0, boots=0, calls=[];
+  const run=(cmd,args)=>{
+    const op=args[0];calls.push(args.join(' '));
+    if(op==='enable')return {status:0};
+    if(op==='print'){
+      if(removing>0&&!--removing){registered=false;pid=0;}
+      return {status:registered?0:1,stdout:registered?`state = ${pid?'running':'waiting'}\n\tpid = ${pid}\n`:''};
+    }
+    if(op==='bootout'){
+      if(scenario==='stuck')return {status:5,stderr:'cannot stop'};
+      removing=4;return {status:0};
+    }
+    if(op==='bootstrap'){
+      boots++;
+      if(scenario==='hard-fail')return {status:5,stderr:'bootstrap error'};
+      if(scenario==='race'&&boots===1){registered=true;pid=0;removing=3;return {status:5,stderr:'bootstrap error'};}
+      registered=true;pid=200;return {status:0};
+    }
+    if(op==='kickstart'){
+      if(scenario==='vanish'&&args[1]==='-k'){registered=false;pid=0;return {status:1,stderr:'Could not find service'};}
+      if(!registered)return {status:1,stderr:'Could not find service'};
+      pid=200;return {status:0};
+    }
+    throw Error(op);
+  };
+  return {run,calls};
+}
+for(const scenario of ['fresh','existing','delayed-stop','race','vanish']){
+  const f=fixture(scenario);
+  registerAgent(f.run,'gui/501','test','/tmp/test.plist',{reloadConfig:!['existing','vanish'].includes(scenario),wait:()=>{}});
+  assert.equal(f.calls[0],'enable gui/501/test');
+  if(scenario==='existing')assert.ok(!f.calls.some(x=>x.startsWith('bootout')||x.startsWith('bootstrap')));
+  if(scenario==='delayed-stop')assert.ok(f.calls.indexOf('bootstrap gui/501 /tmp/test.plist')>f.calls.indexOf('bootout gui/501/test')+4);
+  if(['race','vanish'].includes(scenario))assert.ok(f.calls.some(x=>x.startsWith('bootstrap')));
+}
+const f=fixture('hard-fail');assert.throws(()=>registerAgent(f.run,'gui/501','test','/tmp/test.plist',{wait:()=>{}}),/bootstrap error/);
+const stuck=fixture('stuck');assert.throws(()=>registerAgent(stuck.run,'gui/501','test','/tmp/test.plist',{wait:()=>{}}),/cannot stop/);
+assert.ok(!stuck.calls.some(x=>x.startsWith('bootstrap')));
+console.log('PASS: exact catalog origin, local usage, unknown schema fail closed, fresh install, same-config restart, delayed removal, transient bootstrap conflict, disappearing service, hard failure');

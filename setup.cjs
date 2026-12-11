@@ -12,41 +12,69 @@ const gui='gui/'+process.getuid();
 const xml=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const call=(cmd,args)=>cp.spawnSync(cmd,args,{encoding:'utf8',timeout:10000});
 function loaded(){return call('/bin/launchctl',['print',`${gui}/${label}`]).status===0;}
-function registerAgent(run,domain,service,configFile){
+const pause=ms=>Atomics.wait(new Int32Array(new SharedArrayBuffer(4)),0,0,ms);
+function registerAgent(run,domain,service,configFile,{reloadConfig=true,wait=pause}={}){
   const target=domain+'/'+service;
   const invoke=(...args)=>run('/bin/launchctl',args);
   const error=r=>String(r.stderr||r.stdout||r.error?.message||'unknown error').trim();
+  function status(){
+    const r=invoke('print',target);
+    const pid=Number(String(r.stdout||'').match(/^\s*pid\s*=\s*(\d+)\s*$/m)?.[1]||0);
+    return {registered:r.status===0,pid:r.status===0?pid:0};
+  }
+  function stable(predicate,attempts=12){
+    let consecutive=0;
+    for(let i=0;i<attempts;i++){
+      const s=status();
+      if(predicate(s)){if(++consecutive>=2)return true;}else consecutive=0;
+      if(i+1<attempts)wait(500);
+    }
+    return false;
+  }
   const enabled=invoke('enable',target);
   if(enabled.status!==0)throw Error('启用后台助手失败：'+error(enabled));
-  const exists=()=>invoke('print',target).status===0;
-  // Reload this service only; never touch another plugin or elevate privileges.
-  if(exists()){
-    const stop=invoke('bootout',target);
-    if(stop.status!==0&&exists()){
+  const initial=status();
+  const running=s=>s.registered&&s.pid>0&&s.pid!==initial.pid;
+  if(initial.registered){
+    if(!reloadConfig){
+      // Reuse an unchanged job instead of creating an asynchronous bootout race.
       const restart=invoke('kickstart','-k',target);
-      if(restart.status===0&&exists())return;
-      throw Error('旧助手未能停止或重启：'+error(stop)+'；'+error(restart));
+      if(stable(running,12))return;
+      // A job disappearing during kickstart must be registered again.
+      if(!stable(s=>!s.registered,8))throw Error('后台助手未能重启：'+error(restart));
+    }else{
+      const stop=invoke('bootout',target);
+      // bootout can return before launchd has actually removed the service.
+      if(!stable(s=>!s.registered,20))throw Error('旧后台助手仍在注销：'+error(stop));
     }
   }
-  const start=invoke('bootstrap',domain,configFile);
-  if(start.status!==0){
-    if(exists()){
-      const restart=invoke('kickstart','-k',target);
-      if(restart.status===0&&exists())return;
-      throw Error('后台助手已注册但重启失败：'+error(restart));
+  let last='后台助手未注册';
+  for(let attempt=0;attempt<5;attempt++){
+    const before=status();
+    if(!before.registered){
+      const start=invoke('bootstrap',domain,configFile);
+      if(start.status!==0)last=error(start);
     }
-    throw Error('后台助手注册失败：'+error(start));
+    if(stable(running,8))return;
+    if(status().registered){
+      // Do not kill a newly started process or assume a print result means running.
+      const start=invoke('kickstart',target);
+      if(start.status!==0)last=error(start);
+      if(stable(running,8))return;
+    }
+    if(attempt<4)wait(500*(attempt+1));
   }
-  if(!exists())throw Error('bootstrap 返回成功，但后台助手未注册');
+  throw Error('后台助手未达到运行状态：'+last+'。请执行 bash install.sh doctor 检查服务和日志。');
 }
 function install(){
   fs.mkdirSync(dir,{recursive:true,mode:0o700});fs.mkdirSync(logDir,{recursive:true});
   fs.mkdirSync(path.dirname(plist),{recursive:true});
   for(const name of ['agent.cjs','renderer.js','setup.cjs','install.sh']){const src=path.join(__dirname,name),dest=path.join(dir,name);if(src!==dest)fs.copyFileSync(src,dest);}
   const config=`<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${label}</string>\n<key>ProgramArguments</key><array><string>${xml(process.execPath)}</string><string>${xml(path.join(dir,'agent.cjs'))}</string></array>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ProcessType</key><string>Background</string>\n<key>StandardOutPath</key><string>${xml(path.join(logDir,'ModernCodexUsageBadge.log'))}</string>\n<key>StandardErrorPath</key><string>${xml(path.join(logDir,'ModernCodexUsageBadge.err.log'))}</string>\n</dict></plist>\n`;
+  const reloadConfig=!fs.existsSync(plist)||fs.readFileSync(plist,'utf8')!==config;
   fs.writeFileSync(plist,config,{mode:0o600});
   const lint=call('/usr/bin/plutil',['-lint',plist]);if(lint.status!==0)throw Error('plist 无效：'+lint.stderr);
-  registerAgent(call,gui,label,plist);
+  registerAgent(call,gui,label,plist,{reloadConfig});
   console.log('安装完成：新版双圆环已在后台运行。');
   console.log('未改动 ChatGPT.app 和 jaykinhoo9 原版插件。');
   console.log('如果客户端未通过本机 39222 调试端口连接，Badge 会等待，不会干扰原客户端。');
@@ -63,7 +91,10 @@ async function doctor(){
   console.log('Node:',process.version,'| 内置 WebSocket:',typeof WebSocket);
   console.log('后台助手:',loaded()?'已注册':'未注册');
   console.log('插件文件:',fs.existsSync(path.join(dir,'agent.cjs'))?'存在':'未安装');
-  console.log('诊断命令版本: 1.2.1');
+  console.log('诊断命令版本: 1.2.1 (installer r2)');
+  const serviceStatus=call('/bin/launchctl',['print',`${gui}/${label}`]);
+  const servicePid=String(serviceStatus.stdout||'').match(/^\s*pid\s*=\s*(\d+)\s*$/m)?.[1];
+  console.log('后台进程 PID:',serviceStatus.status===0&&servicePid?servicePid:'未运行');
   try{const installed=fs.readFileSync(path.join(dir,'renderer.js'),'utf8').match(/const VERSION = '([^']+)'/);console.log('磁盘渲染器版本:',installed?.[1]||'无法识别');}catch{console.log('磁盘渲染器版本: 未安装');}
   const agent=require('./agent.cjs');
   const bin=agent.cliPath(); console.log('Codex CLI:',bin||'未找到');

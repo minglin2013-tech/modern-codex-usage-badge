@@ -31,6 +31,8 @@ bash install.sh install --launch
 
 ## v1.2.1 修复
 
+**安装器 r2：** 重复安装时复用配置未改变的 LaunchAgent；配置改变时等待旧服务真正注销，再注册新版。遇到服务在重启时消失或暂时注册冲突会有限次重试，并通过进程 PID 验证后台实际启动。渲染器仍为 1.2.1；不改双环或 Work 标记。此修正已通过模拟 launchctl 测试，真实 macOS 重复安装仍需验证。
+
 - 安装器在用户域启用 LaunchAgent，检查旧服务停止结果；遇到重复注册冲突时检查实际状态并重启本服务，无需 sudo。
 - 适配原生 `data-sidebar-chatgpt-conversation-key` 和 `data-app-action-sidebar-thread-id`，保留不同 ID 命名空间。
 - 只读查询本机 Codex 目录：针对可见的 ChatGPT 会话 ID，在 `~/.codex/sqlite/codex.db`（或 `codex-dev.db`）的 `local_thread_catalog` 中检查 `source_kind=chatgpt`、`conversation_origin=tpp`；针对可见、本地主机的 Codex 会话，仅在最新 `state_N.sqlite` 的 `threads` 表检查同 ID 是否具有正数 `tokens_used`。两种证据分别计数为 `catalogWork`、`localCodex`。不会读取标题、聊天正文、凭证或账户 ID，也不会修改数据库。尊重 `CODEX_HOME`。若数据库、字段或 ID 不匹配则跳过；不把普通 Chat 的 token 数量当作 Work 证据。
