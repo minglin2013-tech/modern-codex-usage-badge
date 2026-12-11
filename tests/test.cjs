@@ -1,0 +1,12 @@
+const assert = require('node:assert/strict');
+const {quotaFrom}=require('../agent.cjs');
+const resp={rateLimitsByLimitId:{codex:{planType:'plus',primary:{windowDurationMins:300,usedPercent:5,resetsAt:1111111111},secondary:{windowDurationMins:10080,usedPercent:80,resetsAt:1111111112}}}};
+let q=quotaFrom(resp);
+assert.equal(q.fiveHour.remaining,95);assert.equal(q.weekly.remaining,20);
+assert.equal(q.weekly.resetsAt,1111111112);
+q=quotaFrom({rateLimits:{primary:{windowDurationMins:10080,usedPercent:25}}});
+assert.equal(q.fiveHour,null);assert.equal(q.weekly.remaining,75);
+q=quotaFrom({rateLimitsByLimitId:{codex:{primary:{windowDurationMins:300,usedPercent:128},secondary:{windowDurationMins:10080,usedPercent:-10}}}});
+assert.equal(q.fiveHour.remaining,0);assert.equal(q.weekly.remaining,100);
+q=quotaFrom({});assert.equal(q.fiveHour,null);assert.equal(q.weekly,null);
+console.log('4 组数据解析测试通过');

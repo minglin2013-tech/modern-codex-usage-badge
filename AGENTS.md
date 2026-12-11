@@ -1,0 +1,7 @@
+# Agent installation instructions
+
+When the user explicitly asks to install this project, work in the user's local macOS environment, not a remote Linux sandbox. Inspect `README.md`, `install.sh`, `setup.cjs`, `agent.cjs`, and `renderer.js` before executing. Verify Node.js 22+ and native WebSocket, macOS, and the target app. Then run `bash install.sh` from the repository root. Use `bash install.sh doctor` to confirm the installed version, launch agent, local CDP and renderer status. Do not ask the user to double-click any `.command` file.
+
+If CDP is unavailable, explain that enabling loopback debugging permits other local processes to inspect the app window. Only after the user agrees to the debug launch and fully quits the app, use `bash install.sh launch` (or `bash install.sh install --launch` on first install). Do not force-quit, patch or re-sign the app, disable security controls, open remote ports, read auth files, or collect conversation content. Never fabricate success: installation, CDP connection, quota reading and auto-marking are separate checks. No automatic historical classification guarantee exists until verified on the actual app build. If the current environment cannot execute local commands, report that limitation.
+
+For updates, inspect changes and run the same install entry point. Do not automatically download or execute unreviewed scripts. Use `bash install.sh uninstall` for user-requested removal.
