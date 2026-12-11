@@ -14,13 +14,13 @@ async def ws(sock):
     msg=json.loads(await sock.recv()); expr=msg['params']['expression']; case=state['case']
     if expr.startswith('JSON.stringify'):
         state['probes']+=1
-        v='1.1.0' if case=='stale' and state['probes']==1 else '1.2.0'
+        v='1.1.0' if case=='stale' and state['probes']==1 else '1.2.1'
         value=json.dumps({'version':v,'learnTitle':'undefined' if v=='1.1.0' else 'function','learnModes':'function'})
         result={'result':{'value':value}}
     elif case=='exception':
         result={'exceptionDetails':{'exception':{'description':'TypeError: example failure\n stack'}}}
     else:
-        assert 'learnTitle' in expr and 'Sample conversation A' in expr and '1.2.0' in expr
+        assert 'learnTitle' in expr and 'Sample conversation A' in expr and '1.2.1' in expr
         result={'result':{'value':{'ok':True,'marked':1}}}
     await sock.send(json.dumps({'id':msg['id'],'result':result}));await sock.wait_closed()
 async def run(case):

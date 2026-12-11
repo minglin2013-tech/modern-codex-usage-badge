@@ -1,7 +1,7 @@
 /* Modern Codex Usage Badge – rendering layer; injected only into the local ChatGPT desktop renderer. */
 (() => {
   'use strict';
-  const VERSION = '1.2.0';
+  const VERSION = '1.2.1';
   const NS = '__modernCodexUsageBadge';
   if (window[NS]?.version === VERSION) { window[NS].place(); return; }
   window[NS]?.destroy?.();
@@ -184,7 +184,7 @@
   // icons, usage quota or a conversation's text. Read only allowlisted, row-local props.
   const MARK = 'data-mcub-work-marker';
   const STORAGE = 'mcub.work-id-map.v1';
-  const ID = /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:thread|conv|conversation|chat|work)_[A-Za-z0-9_-]{8,128})$/i;
+  const ID = /^(?:(?:local:|chatgpt:conversation:)?[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|(?:thread|conv|conversation|chat|work)_[A-Za-z0-9_-]{8,128})$/i;
   const ROW_ATTRS = ['data-conversation-id','data-thread-id','data-chat-id','data-session-id'];
   const MODE_ATTRS = ['data-conversation-mode','data-thread-mode','data-chat-mode','data-conversation-type','data-thread-type','data-mode','data-harness-id','data-session-mode'];
   const ROW_SELECTOR = 'a[href], [data-row-key], [data-session-id], [data-conversation-id], [data-thread-id], [data-chat-id], [data-testid^="conversation-item-"], [data-testid^="thread-item-"]';
@@ -207,7 +207,20 @@
     try { localStorage.setItem(STORAGE,JSON.stringify(Object.fromEntries(selected))); localStorage.setItem(TITLE_STORAGE,JSON.stringify(Object.fromEntries(confirmedTitles))); markerStats.storageAvailable=true; }
     catch { markerStats.storageAvailable=false; }
   }
+  const UUID = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+  const NATIVE_ROW = '[data-sidebar-chatgpt-conversation-key],[data-app-action-sidebar-thread-id]';
+  let nativeSnapshot = {work:new Set(),local:new Set(),catalog:'waiting',localDb:'waiting'};
+  function nativeKey(el) {
+    const chat=el.getAttribute('data-sidebar-chatgpt-conversation-key')||'';
+    const thread=el.getAttribute('data-app-action-sidebar-thread-id')||'';
+    const c=chat.match(/^chatgpt:conversation:([0-9a-f-]+)$/i);
+    const t=thread.match(/^(local|chatgpt:conversation):([0-9a-f-]+)$/i);
+    const ck=c&&UUID.test(c[1])?'chatgpt:conversation:'+c[1].toLowerCase():null;
+    const tk=t&&UUID.test(t[2])?t[1].toLowerCase()+':'+t[2].toLowerCase():null;
+    return ck&&tk&&ck!==tk?null:ck||tk;
+  }
   function rowID(el) {
+    const native=nativeKey(el);if(native)return native;
     for(const a of ROW_ATTRS) {const value=el.getAttribute(a);if(value&&ID.test(value))return value;}
     const key=el.getAttribute('data-row-key')||'';
     const km=key.match(/^(?:recent|session|thread|conversation):(.+)$/);
@@ -236,7 +249,7 @@
   const RECORD_KEYS=['thread','conversation','session','item','threadMetadata','conversationMetadata'];
   function asMode(v){return typeof v==='string'&&/^(work|chat)$/i.test(v.trim())?v.trim().toLowerCase():null;}
   function nativeEvidence(nodes){
-    const ids=new Set(), modes=new Set();let history=false,propsWork=false;
+    const ids=new Set(), nativeIds=new Set(), modes=new Set();let history=false,propsWork=false;
     function scan(record,nested){
       if(!record||typeof record!=='object'||Array.isArray(record))return;
       for(const k of ID_KEYS.concat(nested?['id']:[])){const v=own(record,k);if(typeof v==='string'&&ID.test(v))ids.add(v);}
@@ -246,6 +259,7 @@
     for(const el of nodes){
       for(const k of ['data-has-ever-used-work','data-has-used-work','data-used-work'])if(el.getAttribute(k)==='true')history=true;
       for(const k of MODE_ATTRS){const m=asMode(el.getAttribute(k));if(m)modes.add(m);}
+      const nk=nativeKey(el);if(nk)nativeIds.add(nk);
       const id=rowID(el);if(id)ids.add(id);
       // React DOM's own props attached to this row only. This is an optional,
       // version-sensitive fallback, not a documented ChatGPT metadata API.
@@ -271,7 +285,7 @@
         }
       }
     }
-    return {id:ids.size===1?[...ids][0]:null,mode:history?'work':modes.size===1?[...modes][0]:modes.size>1?'conflict':null,propsWork,history};
+    return {id:nativeIds.size===1?[...nativeIds][0]:nativeIds.size>1?null:ids.size===1?[...ids][0]:null,mode:history?'work':modes.size===1?[...modes][0]:modes.size>1?'conflict':null,propsWork,history};
   }
   function explicitMode(el,source){return nativeEvidence([...new Set([el,source])]).mode;}
   function withinSidebar(el,right) {
@@ -326,11 +340,14 @@
       if(sr.left< -2||sr.left>65||sr.width<100||sr.width>850||sr.right>Math.min(850,innerWidth*.75))continue;
       if(!withinSidebar(el,Math.max(right,sr.right)))continue;
       const ancestors=nativeAncestors(el);
+      const nativeRow=el.closest(NATIVE_ROW);
+      if(nativeRow&&section.contains(nativeRow)&&nativeRow.querySelectorAll(TITLE_SELECTOR).length===1&&!ancestors.includes(nativeRow))ancestors.push(nativeRow);
       const evidence=nativeEvidence(ancestors.concat(titleNode));
       const {id,mode}=evidence;
       const filterWork=nativeWorkFilter(el);
       const title=normalizeTitle(titleNode.querySelector('[data-marquee-content="true"]')?.textContent || titleNode.textContent);
-      rows.set(el,{el,id,mode,title,ancestors,propsWork:evidence.propsWork,filterWork});
+      const localEligible=!!(id?.startsWith('local:')&&nativeRow&&nativeKey(nativeRow)===id&&nativeRow.getAttribute('data-app-action-sidebar-thread-kind')==='local'&&nativeRow.getAttribute('data-app-action-sidebar-thread-host-id')==='local');
+      rows.set(el,{el,id,mode,title,ancestors,propsWork:evidence.propsWork,filterWork,localEligible});
     }
     // Retain older ID-based layout support, but do not double-mark a native title.
     for(const source of document.querySelectorAll(ROW_SELECTOR)){
@@ -345,13 +362,24 @@
     }
     return [...rows.values()];
   }
+  function requestedEvidence(){
+    const rows=collectRows();
+    return {cloud:[...new Set(rows.map(r=>r.id).filter(id=>id?.startsWith('chatgpt:conversation:')))].slice(0,1000),local:[...new Set(rows.filter(r=>r.localEligible).map(r=>r.id))].slice(0,1000)};
+  }
+  function setNativeEvidence(snapshot){
+    const allowed=requestedEvidence();
+    nativeSnapshot={work:new Set((Array.isArray(snapshot?.work)?snapshot.work:[]).filter(id=>allowed.cloud.includes(id))),local:new Set((Array.isArray(snapshot?.local)?snapshot.local:[]).filter(id=>allowed.local.includes(id))),catalog:String(snapshot?.catalog||'unavailable'),localDb:String(snapshot?.localDb||'unavailable')};
+    markerPaint();
+  }
   function titleCounts(rows){const counts=new Map();for(const {title} of rows)if(validTitle(title))counts.set(title,(counts.get(title)||0)+1);return counts;}
   function markerPaint() {
     if(disposed)return;
     const rows=collectRows(),marked=new Set(),counts=titleCounts(rows);
-    let explicitWork=0,explicitChat=0,learnedWork=0,unknown=0,changed=false,titleMarked=0,autoProps=0,autoFilter=0;
-    for(const {el,id,mode,title,propsWork,filterWork} of rows){
+    let explicitWork=0,explicitChat=0,learnedWork=0,unknown=0,changed=false,titleMarked=0,autoProps=0,autoFilter=0,catalogWork=0,localCodex=0;
+    for(const {el,id,mode,title,propsWork,filterWork,localEligible} of rows){
       if(mode==='conflict'){unknown++;continue;}
+      if(id&&nativeSnapshot.work.has(id)){catalogWork++;marked.add(el);if(selected.get(id)!=='work'){selected.set(id,'work');changed=true;}continue;}
+      if(localEligible&&nativeSnapshot.local.has(id)){localCodex++;marked.add(el);continue;}
       if(mode==='work'||(mode===null&&filterWork)){
         if(mode==='work')explicitWork++;else autoFilter++;
         if(propsWork)autoProps++;marked.add(el);
@@ -360,7 +388,7 @@
         if(mode==='chat')explicitChat++;
         // Historical Work evidence is retained even if the current mode is Chat.
         if(id&&selected.get(id)==='work'){learnedWork++;marked.add(el);}
-        else if(!id&&counts.get(title)===1&&confirmedTitles.has(title)){titleMarked++;marked.add(el);}
+        else if(counts.get(title)===1&&confirmedTitles.has(title)){titleMarked++;marked.add(el);if(id){selected.set(id,'work');confirmedTitles.delete(title);changed=true;}}
         else if(mode!=='chat')unknown++;
       }
 
@@ -368,7 +396,7 @@
     if(changed)persistModes();
     for(const el of document.querySelectorAll('['+MARK+']'))if(!marked.has(el))el.removeAttribute(MARK);
     for(const el of marked)if(el.getAttribute(MARK)!=='true')el.setAttribute(MARK,'true');
-    markerStats={rows:rows.length,stableIds:rows.filter(r=>r.id).length,explicitWork,explicitChat,learnedWork,titleMarked,autoProps,autoFilter,marked:marked.size,unknown,recentsRecognized:rows.some(r=>recentScope(r.el)),stored:selected.size,storedTitles:confirmedTitles.size,storageAvailable:markerStats.storageAvailable};
+    markerStats={rows:rows.length,stableIds:rows.filter(r=>r.id).length,explicitWork,explicitChat,learnedWork,titleMarked,autoProps,autoFilter,catalogWork,localCodex,catalog:nativeSnapshot.catalog,localDb:nativeSnapshot.localDb,nativeCloudIds:rows.filter(r=>r.id?.startsWith('chatgpt:conversation:')).length,nativeLocalIds:rows.filter(r=>r.localEligible).length,marked:marked.size,unknown,recentsRecognized:rows.some(r=>recentScope(r.el)),stored:selected.size,storedTitles:confirmedTitles.size,storageAvailable:markerStats.storageAvailable};
   }
   function activeRow(row){return row.ancestors.some(el=>el.matches('[aria-current="page"],[aria-current="true"],[aria-selected="true"],[data-state="active"]'));}
   function saveConfirmed(rows,all,mode){
@@ -411,14 +439,14 @@
   });
   observer.observe(document.documentElement, {
     childList:true, subtree:true, attributes:true,
-    attributeFilter:['data-state','aria-expanded','hidden','style','aria-selected','aria-current','href','data-conversation-id','data-thread-id','data-chat-id','data-session-id','data-row-key','data-recents-filter','data-active-filter','data-thread-filter','data-filter','data-filter-value','aria-pressed','data-has-ever-used-work','data-has-used-work','data-used-work',...MODE_ATTRS]
+    attributeFilter:['data-state','aria-expanded','hidden','style','aria-selected','aria-current','href','data-conversation-id','data-thread-id','data-chat-id','data-session-id','data-row-key','data-sidebar-chatgpt-conversation-key','data-app-action-sidebar-thread-id','data-app-action-sidebar-thread-kind','data-app-action-sidebar-thread-host-id','data-recents-filter','data-active-filter','data-thread-filter','data-filter','data-filter-value','aria-pressed','data-has-ever-used-work','data-has-used-work','data-used-work',...MODE_ATTRS]
   });
   window.addEventListener('resize', place);
   document.addEventListener('scroll', onScroll, true);
   document.addEventListener('pointerup', onInteraction, true);
   document.addEventListener('keydown', onInteraction, true);
   window[NS] = {
-    version:VERSION, update:paint, place, learnModes, learnTitle, clearModes,
+    version:VERSION, update:paint, place, learnModes, learnTitle, clearModes, requestedEvidence, setNativeEvidence,
     status:()=>({version:VERSION,placed:root.isConnected,visible:root.style.visibility==='visible',reason:lastPlacementReason,updatedAt:lastUpdated,hasData:!!(lastData?.fiveHour || lastData?.weekly),quotaError:lastData?.error||null,workMarkers:{...markerStats}}),
     destroy(){
       disposed=true;clearInterval(tick);if(quietTimer)clearTimeout(quietTimer);observer.disconnect();

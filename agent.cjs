@@ -28,6 +28,34 @@ function quotaFrom(resp) {
   function map(m){const w=windows.find(m);return w?{remaining:Math.round(Math.min(100,Math.max(0,100-w.usedPercent))),resetsAt:w.resetsAt||null}:null;}
   return {fiveHour:map(w=>w.windowDurationMins===300),weekly:map(w=>w.windowDurationMins>=10080&&w.windowDurationMins%10080===0),updatedAt:Date.now()};
 }
+// Read only exact sidebar IDs. No titles, transcripts, auth, or host/account identifiers.
+const UUID_RE=/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+function readEvidence(request,home=process.env.CODEX_HOME||path.join(os.homedir(),'.codex')){
+  const cloud=[...new Set((Array.isArray(request?.cloud)?request.cloud:[]).filter(v=>typeof v==='string'&&v.startsWith('chatgpt:conversation:')&&UUID_RE.test(v.slice(21))))].slice(0,1000);
+  const local=[...new Set((Array.isArray(request?.local)?request.local:[]).filter(v=>typeof v==='string'&&v.startsWith('local:')&&UUID_RE.test(v.slice(6))))].slice(0,1000);
+  const out={work:[],local:[],catalog:cloud.length?'unavailable':'not-needed',localDb:local.length?'unavailable':'not-needed'};
+  if(!cloud.length&&!local.length)return out;
+  let DatabaseSync;try{({DatabaseSync}=require('node:sqlite'));}catch{return out;}
+  function query(file,fn){let db;try{db=new DatabaseSync(file,{readOnly:true});db.exec('PRAGMA busy_timeout=200');fn(db);return 'ok';}catch{return 'unavailable';}finally{db?.close();}}
+  if(cloud.length){
+    const dir=path.join(home,'sqlite');
+    const file=['codex.db','codex-dev.db'].map(n=>path.join(dir,n)).find(n=>fs.existsSync(n));
+    if(file)out.catalog=query(file,db=>{
+      const stmt=db.prepare("SELECT 1 AS hit FROM local_thread_catalog WHERE source_kind='chatgpt' AND conversation_origin='tpp' AND thread_id IN (?,?) LIMIT 1");
+      for(const key of cloud)if(stmt.get(key,key.slice(21)))out.work.push(key);
+    });
+    if(out.catalog!=='ok')out.work=[];
+  }
+  if(local.length){
+    let file;try{file=fs.readdirSync(home).filter(n=>/^state_\d+\.sqlite$/.test(n)).sort((a,b)=>Number(b.match(/\d+/)[0])-Number(a.match(/\d+/)[0]))[0];}catch{}
+    if(file)out.localDb=query(path.join(home,file),db=>{
+      const stmt=db.prepare('SELECT 1 AS hit FROM threads WHERE id=? AND tokens_used>0 LIMIT 1');
+      for(const key of local)if(stmt.get(key.slice(6)))out.local.push(key);
+    });
+    if(out.localDb!=='ok')out.local=[];
+  }
+  return out;
+}
 class AppServer{
   constructor(){this.proc=null;this.pending=new Map();this.count=0;this.lineReader=null;}
   async start(){
@@ -38,7 +66,7 @@ class AppServer{
     p.on('error',close);p.on('exit',close);p.stderr.resume();p.stdin.on('error',()=>{});
     this.lineReader=readline.createInterface({input:p.stdout});
     this.lineReader.on('line',str=>{let msg;try{msg=JSON.parse(str);}catch{return;}const req=this.pending.get(msg.id);if(req){clearTimeout(req.timer);this.pending.delete(msg.id);msg.error?req.reject(Error(msg.error.message||'请求失败')):req.resolve(msg.result);}});
-    await this.request('initialize',{clientInfo:{name:'modern_codex_usage_badge',title:'Modern Codex Usage Badge',version:'1.2.0'}});
+    await this.request('initialize',{clientInfo:{name:'modern_codex_usage_badge',title:'Modern Codex Usage Badge',version:'1.2.1'}});
     if(p.stdin.writable)p.stdin.write(JSON.stringify({method:'initialized',params:{}})+'\n');
   }
   request(method,params){return new Promise((resolve,reject)=>{if(!this.proc?.stdin?.writable)return reject(Error('CLI 未运行'));const id=++this.count;const timer=setTimeout(()=>{this.pending.delete(id);reject(Error('读取超时'));},10000);this.pending.set(id,{resolve,reject,timer});this.proc.stdin.write(JSON.stringify({id,method,...(params===undefined?{}:{params})})+'\n');});}
@@ -78,6 +106,9 @@ async function scan(){
   await Promise.all(pages.map(async p=>{try{
     await evalPage(p,UI);
     await evalPage(p,`window.__modernCodexUsageBadge?.update(${JSON.stringify(state)})`);
+    const request=await evalPage(p,'window.__modernCodexUsageBadge?.requestedEvidence()');
+    const evidence=readEvidence(request?.result?.value);
+    await evalPage(p,`window.__modernCodexUsageBadge?.setNativeEvidence(${JSON.stringify(evidence)})`);
   }catch(e){log('窗口注入暂不可用：'+e.message);}}));
 }
 let ticking=false;
@@ -89,4 +120,4 @@ if(require.main===module){
   function stop(){clearInterval(interval);client.close();process.exit(0);}
   process.on('SIGTERM',stop);process.on('SIGINT',stop);
 }
-module.exports={quotaFrom,cliPath};
+module.exports={quotaFrom,cliPath,readEvidence};

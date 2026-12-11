@@ -12,16 +12,41 @@ const gui='gui/'+process.getuid();
 const xml=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;').replaceAll('>','&gt;').replaceAll('"','&quot;');
 const call=(cmd,args)=>cp.spawnSync(cmd,args,{encoding:'utf8',timeout:10000});
 function loaded(){return call('/bin/launchctl',['print',`${gui}/${label}`]).status===0;}
+function registerAgent(run,domain,service,configFile){
+  const target=domain+'/'+service;
+  const invoke=(...args)=>run('/bin/launchctl',args);
+  const error=r=>String(r.stderr||r.stdout||r.error?.message||'unknown error').trim();
+  const enabled=invoke('enable',target);
+  if(enabled.status!==0)throw Error('启用后台助手失败：'+error(enabled));
+  const exists=()=>invoke('print',target).status===0;
+  // Reload this service only; never touch another plugin or elevate privileges.
+  if(exists()){
+    const stop=invoke('bootout',target);
+    if(stop.status!==0&&exists()){
+      const restart=invoke('kickstart','-k',target);
+      if(restart.status===0&&exists())return;
+      throw Error('旧助手未能停止或重启：'+error(stop)+'；'+error(restart));
+    }
+  }
+  const start=invoke('bootstrap',domain,configFile);
+  if(start.status!==0){
+    if(exists()){
+      const restart=invoke('kickstart','-k',target);
+      if(restart.status===0&&exists())return;
+      throw Error('后台助手已注册但重启失败：'+error(restart));
+    }
+    throw Error('后台助手注册失败：'+error(start));
+  }
+  if(!exists())throw Error('bootstrap 返回成功，但后台助手未注册');
+}
 function install(){
   fs.mkdirSync(dir,{recursive:true,mode:0o700});fs.mkdirSync(logDir,{recursive:true});
   fs.mkdirSync(path.dirname(plist),{recursive:true});
   for(const name of ['agent.cjs','renderer.js','setup.cjs','install.sh']){const src=path.join(__dirname,name),dest=path.join(dir,name);if(src!==dest)fs.copyFileSync(src,dest);}
   const config=`<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0"><dict>\n<key>Label</key><string>${label}</string>\n<key>ProgramArguments</key><array><string>${xml(process.execPath)}</string><string>${xml(path.join(dir,'agent.cjs'))}</string></array>\n<key>RunAtLoad</key><true/><key>KeepAlive</key><dict><key>SuccessfulExit</key><false/></dict>\n<key>ProcessType</key><string>Background</string>\n<key>StandardOutPath</key><string>${xml(path.join(logDir,'ModernCodexUsageBadge.log'))}</string>\n<key>StandardErrorPath</key><string>${xml(path.join(logDir,'ModernCodexUsageBadge.err.log'))}</string>\n</dict></plist>\n`;
-  if(loaded())call('/bin/launchctl',['bootout',`${gui}/${label}`]);
   fs.writeFileSync(plist,config,{mode:0o600});
   const lint=call('/usr/bin/plutil',['-lint',plist]);if(lint.status!==0)throw Error('plist 无效：'+lint.stderr);
-  const start=call('/bin/launchctl',['bootstrap',gui,plist]);
-  if(start.status!==0)throw Error('启动失败：'+(start.stderr||start.stdout));
+  registerAgent(call,gui,label,plist);
   console.log('安装完成：新版双圆环已在后台运行。');
   console.log('未改动 ChatGPT.app 和 jaykinhoo9 原版插件。');
   console.log('如果客户端未通过本机 39222 调试端口连接，Badge 会等待，不会干扰原客户端。');
@@ -38,7 +63,7 @@ async function doctor(){
   console.log('Node:',process.version,'| 内置 WebSocket:',typeof WebSocket);
   console.log('后台助手:',loaded()?'已注册':'未注册');
   console.log('插件文件:',fs.existsSync(path.join(dir,'agent.cjs'))?'存在':'未安装');
-  console.log('诊断命令版本: 1.2.0');
+  console.log('诊断命令版本: 1.2.1');
   try{const installed=fs.readFileSync(path.join(dir,'renderer.js'),'utf8').match(/const VERSION = '([^']+)'/);console.log('磁盘渲染器版本:',installed?.[1]||'无法识别');}catch{console.log('磁盘渲染器版本: 未安装');}
   const agent=require('./agent.cjs');
   const bin=agent.cliPath(); console.log('Codex CLI:',bin||'未找到');
@@ -106,7 +131,7 @@ async function learn(action){
   const response=await fetch('http://127.0.0.1:39222/json/list',{signal:AbortSignal.timeout(2000)});
   const pages=(await response.json()).filter(t=>{try{const u=new URL(t.url),w=new URL(t.webSocketDebuggerUrl);return t.type==='page'&&u.protocol==='app:'&&u.hostname==='-'&&u.pathname==='/index.html'&&!/overlay/i.test(u.search+u.hash)&&w.protocol==='ws:'&&['127.0.0.1','localhost','[::1]'].includes(w.hostname);}catch{return false;}});
   if(pages.length!==1)throw Error('请仅保留一个 ChatGPT 主窗口后再操作。');
-  const expected='1.2.0';
+  const expected='1.2.1';
   // Always check the resident renderer, not just the version of the downloaded script.
   // An old renderer may still display the gauge but lack learnTitle().
   const capability=await readRenderer(pages[0],`JSON.stringify({version:window.__modernCodexUsageBadge?.version||null,learnTitle:typeof window.__modernCodexUsageBadge?.learnTitle,learnModes:typeof window.__modernCodexUsageBadge?.learnModes})`);
@@ -129,5 +154,6 @@ async function learn(action){
   if(!result.ok)console.log('未完成标记：'+(result.reason||'原生类型与手动选择冲突。'));
   else console.log('标记已更新。返回 ChatGPT 查看黄色圆点。');
 }
-if (process.platform!=='darwin'&&['install','uninstall','doctor'].includes(process.argv[2])){console.error('仅支持 macOS。');process.exit(1);}
-(async()=>{const action=process.argv[2];if(action==='install')install();else if(action==='uninstall')uninstall();else if(action==='doctor')await doctor();else if(['work-list','chat-list','work-current','chat-current','clear-work','work-title','chat-title'].includes(action))await learn(action);else console.log('用法：node setup.cjs install | uninstall | doctor');})().catch(e=>{console.error(e.message);process.exitCode=1;});
+module.exports={registerAgent};
+if (require.main===module&&process.platform!=='darwin'&&['install','uninstall','doctor'].includes(process.argv[2])){console.error('仅支持 macOS。');process.exit(1);}
+if(require.main===module)(async()=>{const action=process.argv[2];if(action==='install')install();else if(action==='uninstall')uninstall();else if(action==='doctor')await doctor();else if(['work-list','chat-list','work-current','chat-current','clear-work','work-title','chat-title'].includes(action))await learn(action);else console.log('用法：node setup.cjs install | uninstall | doctor');})().catch(e=>{console.error(e.message);process.exitCode=1;});
