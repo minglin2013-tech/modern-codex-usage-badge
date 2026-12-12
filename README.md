@@ -80,4 +80,4 @@ node tests/test.cjs
 - `AGENTS.md`：提供给能运行本机终端的编码代理的安装说明
 - `tests/`：合成测试
 
-许可：尚未选定开源许可证。公开发布前由仓库所有者决定。
+许可 / License：采用 [MIT License](LICENSE)，Copyright (c) 2026 Ming Lin。第三方代码（如有）仍适用其原始版权及许可声明。
